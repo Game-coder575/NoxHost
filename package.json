@@ -1,0 +1,13 @@
+{
+  "name": "noxhost-server",
+  "version": "1.0.0",
+  "private": true,
+  "engines": { "node": "24.x" },
+  "dependencies": {
+    "cors": "^2.8.5",
+    "express": "^4.21.2",
+    "firebase-admin": "^13.0.0",
+    "@maxhub/max-bot-api": "1.1.0",
+    "telegraf": "^4.16.3"
+  }
+}
