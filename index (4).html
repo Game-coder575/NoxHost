@@ -1,0 +1,348 @@
+<!doctype html>
+<html lang="ru">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width,initial-scale=1">
+<title>NoxHost</title>
+<style>
+:root{--bg:#0e1116;--s:#161b22;--l:#2a313c;--t:#e6e9ef;--m:#8a93a3;--a:#7c9cff;--ok:#4cc38a;--bad:#e5646e;color-scheme:dark}
+*{box-sizing:border-box;margin:0}
+body{background:var(--bg);color:var(--t);font:14px/1.5 system-ui,sans-serif}
+main{max-width:960px;margin:auto;padding:16px}
+header,.row{display:flex;gap:8px;align-items:center;flex-wrap:wrap}
+header{justify-content:space-between;border-bottom:1px solid var(--l);padding:12px 16px}
+h2{font-size:16px;margin:20px 0 10px}
+.box{background:var(--s);border:1px solid var(--l);border-radius:8px;padding:14px;margin-bottom:10px}
+.narrow{max-width:360px;margin:32px auto}
+input,textarea,button{font:inherit;color:var(--t);background:var(--bg);border:1px solid var(--l);border-radius:6px;padding:8px 10px}
+input,textarea{width:100%;margin-bottom:8px}
+textarea{font:13px/1.5 ui-monospace,monospace;min-height:320px;resize:vertical;tab-size:2;white-space:pre}
+button{display:inline-flex;gap:6px;align-items:center;cursor:pointer}
+button:hover{border-color:var(--a)}
+button:disabled{opacity:.4;cursor:default}
+:focus-visible{outline:2px solid var(--a);outline-offset:1px}
+.pri{background:var(--a);border-color:var(--a);color:#0e1116}
+.bad{color:var(--bad)}.ok{color:var(--ok)}.m{color:var(--m)}
+.sel{border-color:var(--a)}
+svg{width:16px;height:16px;fill:none;stroke:currentColor;stroke-width:1.8;stroke-linecap:round;stroke-linejoin:round;flex:none}
+pre{background:var(--bg);border:1px solid var(--l);border-radius:6px;padding:10px;height:220px;overflow:auto;font:12px/1.5 ui-monospace,monospace;white-space:pre-wrap;word-break:break-word}
+#toast{position:fixed;bottom:16px;left:16px;right:16px;max-width:420px;margin:auto}
+#toast:empty{display:none}
+</style>
+</head>
+<body>
+<header id="top"></header>
+<main id="app">Загрузка…</main>
+<div id="toast" class="box" role="status"></div>
+
+<script type="module">
+import {initializeApp} from "https://www.gstatic.com/firebasejs/10.12.2/firebase-app.js";
+import {getAuth,onAuthStateChanged,signInWithEmailAndPassword,createUserWithEmailAndPassword,signOut,reauthenticateWithCredential,EmailAuthProvider} from "https://www.gstatic.com/firebasejs/10.12.2/firebase-auth.js";
+import {getFirestore,doc,getDoc,setDoc,updateDoc,collection,query,where,onSnapshot,writeBatch} from "https://www.gstatic.com/firebasejs/10.12.2/firebase-firestore.js";
+import {getDatabase,ref,set,remove,onValue,query as rq,limitToLast,serverTimestamp} from "https://www.gstatic.com/firebasejs/10.12.2/firebase-database.js";
+
+const firebaseConfig={apiKey:"AIzaSyDSyLW3o8o2jVlDtA2Qink25-V3_1n56xo",authDomain:"noxhost-7eef5.firebaseapp.com",databaseURL:"https://noxhost-7eef5-default-rtdb.europe-west1.firebasedatabase.app",projectId:"noxhost-7eef5",storageBucket:"noxhost-7eef5.firebasestorage.app",messagingSenderId:"632542229852",appId:"1:632542229852:web:065b124cd8d7380e8abd99"};
+const SERVER_CONFIG={baseUrl:"https://noxhost-csjj.onrender.com",endpoints:{verifyToken:"/api/verify-token",deploy:"/api/deploy",renew:"/api/renew",stop:"/api/stop"}};
+const OWNER_EMAIL="artemkim219@gmail.com";
+const TELEGRAM_FALLBACK=true, DAY=864e5, LIMIT=3;
+
+const app=initializeApp(firebaseConfig),auth=getAuth(app),db=getFirestore(app),rt=getDatabase(app);
+const $=s=>document.querySelector(s);
+const esc=s=>String(s??"").replace(/[&<>"']/g,c=>`&#${c.charCodeAt(0)};`);
+const P={play:'<path d="M7 5l12 7-12 7z"/>',stop:'<rect x="6" y="6" width="12" height="12" rx="1"/>',up:'<path d="M12 16V4m-5 5 5-5 5 5M4 20h16"/>',clock:'<circle cx="12" cy="12" r="9"/><path d="M12 7v5l3 2"/>',trash:'<path d="M4 7h16M9 7V4h6v3m3 0-1 13H7L6 7"/>',out:'<path d="M10 4H4v16h6m5-12 4 4-4 4m4-4H9"/>',bot:'<rect x="4" y="8" width="16" height="12" rx="3"/><path d="M12 8V4M9 13v1m6-1v1"/>',shield:'<path d="M12 3l8 3v6c0 5-4 8-8 9-4-1-8-4-8-9V6z"/>',plus:'<path d="M12 5v14M5 12h14"/>'};
+const ic=n=>`<svg viewBox="0 0 24 24" aria-hidden="true">${P[n]}</svg>`;
+const btn=(a,label,icon,id="",cls="")=>`<button data-a="${a}" data-id="${esc(id)}" class="${cls}">${icon?ic(icon):""}${label}</button>`;
+let tt;const toast=(m,bad)=>{const t=$("#toast");t.textContent=m;t.className="box "+(bad?"bad":"ok");clearTimeout(tt);tt=setTimeout(()=>t.textContent="",5000)};
+
+let user,me,view,tab="studio",sel=null,bots=[],requests=[],users=[],keys=[],subs=[],live=[],status={};
+const isOwner=()=>user?.email?.toLowerCase()===OWNER_EMAIL||me?.role==="owner", allowed=()=>isOwner()||me?.licenseStatus==="active";
+const clear=a=>{a.forEach(u=>u());a.length=0};
+const fail=e=>toast(e.code||e.message,true);
+const watch=(q,fn)=>subs.push(onSnapshot(q,s=>fn(s.docs.map(d=>({id:d.id,...d.data()}))),fail));
+
+async function api(name,body,timeout=30000){
+  const r=await fetch(SERVER_CONFIG.baseUrl+SERVER_CONFIG.endpoints[name],{method:"POST",signal:AbortSignal.timeout(timeout),headers:{"Content-Type":"application/json",Authorization:"Bearer "+await user.getIdToken()},body:JSON.stringify(body)});
+  const data=await r.json().catch(()=>({}));
+  if(!r.ok||data.ok===false)throw Object.assign(new Error(data.error||"Сервер ответил "+r.status),{status:r.ok?400:r.status});
+  return data;
+}
+async function verifyToken(token){
+  if(!/^\d{6,12}:[A-Za-z0-9_-]{35}$/.test(token))throw new Error("Неверный формат токена");
+  try{
+    const d=await api("verifyToken",{token},15000);
+    if(d.ok!==true)throw new Error("Сервер не подтвердил токен");
+    return d.username||"";
+  }catch(e){
+    if(!TELEGRAM_FALLBACK||[400,401,403].includes(e.status))throw e;
+    const d=await (await fetch(`https://api.telegram.org/bot${token}/getMe`,{signal:AbortSignal.timeout(10000)})).json();
+    if(!d.ok)throw new Error("Telegram отклонил токен");
+    return d.result.username;
+  }
+}
+const command=(b,c)=>set(ref(rt,"bot_controls/"+b.id),{ownerUid:b.ownerUid,command:c,ts:serverTimestamp()});
+async function stopBot(b){
+  await command(b,"stop");
+  await api("stop",{botId:b.id}).catch(()=>toast("Команда записана, сервер пока не ответил",true));
+}
+async function deleteBot(b){
+  await stopBot(b);
+  for(const node of ["bot_status","bot_logs","bot_controls"])await remove(ref(rt,`${node}/${b.id}`));
+  const w=writeBatch(db);w.delete(doc(db,"bot_secrets",b.id));w.delete(doc(db,"bots",b.id));await w.commit();
+}
+const busy=new Set();
+function sweep(){
+  if(!me||!allowed())return;
+  bots.filter(b=>Date.now()>b.graceUntil&&!busy.has(b.id)).forEach(b=>{busy.add(b.id);deleteBot(b).catch(fail).finally(()=>busy.delete(b.id))});
+}
+
+/* Авторизация и доступ */
+onAuthStateChanged(auth,u=>{
+  clear(subs);clear(live);user=u;me=view=sel=null;bots=[];requests=[];users=[];keys=[];tab="studio";
+  if(!u)return render();
+  const mine=doc(db,"users",u.uid);
+  subs.push(onSnapshot(mine,s=>{
+    if(!s.exists())return setDoc(mine,{email:u.email,role:"user",licenseStatus:"none"}).catch(fail);
+    const before=me&&`${me.role}/${me.licenseStatus}`;me=s.data();
+    if(before===`${me.role}/${me.licenseStatus}`)return;
+    clear(subs.splice(1));clear(live);sel=view=null;bots=[];
+    if(allowed()){
+      const all=collection(db,"bots");
+      watch(isOwner()?all:query(all,where("ownerUid","==",u.uid)),d=>{bots=d;if(sel&&!d.some(b=>b.id===sel)){sel=null;clear(live);view=null}render();sweep()});
+    }
+    if(isOwner()){
+      watch(collection(db,"license_requests"),d=>{requests=d;render()});
+      watch(collection(db,"users"),d=>{users=d;render()});
+      watch(collection(db,"license_keys"),d=>{keys=d;render()});
+    }
+    render();
+  },fail));
+});
+setInterval(()=>{sweep();if(view==="studio")paint()},30000);
+
+/* Интерфейс */
+function render(){
+  $("#top").innerHTML=`<b class="row">${ic("bot")}NoxHost</b>`+(user?`<div class="row">${isOwner()?btn("tab",tab==="admin"?"Студия":"Админ-панель","shield"):""}<span class="m">${esc(user.email)}</span>${btn("logout","Выйти","out")}</div>`:"");
+  const a=$("#app");
+  if(!user){view="auth";a.innerHTML=`<form class="box narrow" data-f="auth"><h2>Вход</h2><input name="email" type="email" placeholder="Email" required><input name="pass" type="password" placeholder="Пароль" minlength="6" required><div class="row"><button class="pri" value="in">Войти</button><button value="up">Создать аккаунт</button></div></form>`;return}
+  if(!me)return;
+  if(!allowed()){
+    if(view==="gate")return; view="gate";
+    a.innerHTML=`<div class="narrow">${me.licenseStatus==="revoked"?'<p class="bad">Лицензия отозвана.</p>':""}
+<form class="box" data-f="request"><h2>Заявка на лицензию</h2><input name="contact" placeholder="Ваш Telegram для связи" maxlength="64" required><input name="note" placeholder="Что будет делать бот" maxlength="300" required><button>Отправить заявку</button></form>
+<form class="box" data-f="activate"><h2>Активация</h2><input name="key" placeholder="Одноразовый ключ" autocomplete="off" required><input name="pass" type="password" placeholder="Пароль аккаунта" required><button class="pri">Активировать</button></form></div>`;return;
+  }
+  if(tab==="admin"&&isOwner()){view="admin";return admin()}
+  if(view!=="studio"){
+    view="studio";
+    a.innerHTML=`<form class="box" data-f="create"><h2>Новый бот</h2><input name="name" placeholder="Название" maxlength="40" required><input name="token" type="password" placeholder="Токен от @BotFather" autocomplete="off" required><button class="pri">${ic("plus")}Проверить и создать</button></form><div id="list" class="row"></div><div id="studio"></div>`;
+    if(sel)openBot(sel);
+  }
+  paint();
+}
+const mineBots=()=>bots.filter(b=>b.ownerUid===user.uid);
+function paint(){
+  $("#list").innerHTML=mineBots().map(b=>btn("open",esc(b.name),"bot",b.id,b.id===sel?"sel":"")).join("")+`<span class="m">Ботов: ${mineBots().length}${isOwner()?"":" из "+LIMIT}</span>`;
+  const b=bots.find(x=>x.id===sel);if(!b||!$("#info"))return;
+  const now=Date.now(),wait=(b.lastRenewAt||0)+DAY-now,date=t=>new Date(t).toLocaleString("ru");
+  $("#info").innerHTML=`<b>${esc(b.name)}</b> <span class="m">@${esc(b.username)}, токен ${esc(b.tokenMask)}</span><br>Статус: <b>${esc(status.state||"нет данных")}</b><br><span class="${now>b.expiresAt?"bad":"m"}">${now>b.expiresAt?"Срок истёк, удаление после "+date(b.graceUntil):"Активен до "+date(b.expiresAt)}</span>`;
+  $('[data-a="start"]').disabled=now>b.expiresAt;
+  const r=$('[data-a="renew"]');r.disabled=wait>0;r.title=wait>0?"Доступно после "+date(now+wait):"";
+}
+function openBot(id){
+  clear(live);sel=id;status={};
+  const b=bots.find(x=>x.id===id);if(!b)return;
+  $("#studio").innerHTML=`<div class="box"><p id="info"></p><div class="row">${btn("start","Старт","play",id)}${btn("stop","Стоп","stop",id)}${btn("renew","Продлить","clock",id)}${btn("delete","Удалить","trash",id,"bad")}</div></div>
+<div class="box"><textarea id="code" spellcheck="false" aria-label="Код бота" placeholder="// JavaScript (Node.js)">${esc(b.code)}</textarea><div class="row">${btn("publish","Публикация","up",id,"pri")}<label class="m">Загрузить .js <input id="file" type="file" accept=".js"></label></div></div><h2>Логи</h2><pre id="logs">Пусто</pre>`;
+  live.push(onValue(ref(rt,"bot_status/"+id),s=>{status=s.val()||{};paint()},fail));
+  live.push(onValue(rq(ref(rt,"bot_logs/"+id),limitToLast(100)),s=>{
+    const lines=[];s.forEach(c=>{const v=c.val();lines.push(typeof v==="string"?v:`${v.ts?new Date(v.ts).toLocaleTimeString("ru")+" ":""}${v.message??""}`)});
+    const l=$("#logs");l.textContent=lines.join("\n")||"Пусто";l.scrollTop=l.scrollHeight;
+  },fail));
+}
+function admin(){
+  const email=id=>esc(users.find(u=>u.id===id)?.email||id), none='<p class="m">Пусто</p>';
+  $("#app").innerHTML=`<h2>Заявки</h2>${requests.filter(r=>r.status==="pending").map(r=>`<div class="box">${email(r.id)}<br><span class="m">${esc(r.contact)}: ${esc(r.note)}</span><div class="row">${btn("approve","Одобрить","",r.id,"pri")}${btn("reject","Отклонить","",r.id)}</div></div>`).join("")||none}
+<h2>Неиспользованные ключи</h2>${keys.filter(k=>!k.used).map(k=>`<div class="box">${email(k.uid)}<br><code>${esc(k.id)}</code></div>`).join("")||none}
+<h2>Пользователи</h2>${users.map(u=>`<div class="box row">${esc(u.email)} <span class="m">${esc(u.role)}, ${esc(u.licenseStatus)}</span>${u.role==="owner"||u.email===OWNER_EMAIL?"":u.licenseStatus==="active"?btn("revoke","Отозвать","",u.id,"bad"):u.licenseStatus==="revoked"?btn("restore","Восстановить","",u.id):""}</div>`).join("")}
+<h2>Все боты</h2>${bots.map(b=>`<div class="box row">${esc(b.name)} <span class="m">${email(b.ownerUid)}</span>${btn("stop","Стоп","stop",b.id)}${btn("delete","Удалить","trash",b.id,"bad")}</div>`).join("")||none}`;
+}
+
+/* Формы */
+const forms={
+  auth:(v,s)=>(s.value==="up"?createUserWithEmailAndPassword:signInWithEmailAndPassword)(auth,v.email,v.pass),
+  async request(v){await setDoc(doc(db,"license_requests",user.uid),{contact:v.contact,note:v.note,status:"pending",createdAt:Date.now()});toast("Заявка отправлена")},
+  async activate(v){
+    await reauthenticateWithCredential(user,EmailAuthProvider.credential(user.email,v.pass));
+    const key=v.key.trim(),w=writeBatch(db);
+    if(!/^[A-Z0-9-]+$/.test(key))throw new Error("Неверный ключ");
+    w.update(doc(db,"license_keys",key),{used:true,usedAt:Date.now()});
+    w.update(doc(db,"users",user.uid),{licenseStatus:"active",licenseKey:key});
+    await w.commit().catch(()=>{throw new Error("Ключ неверен, использован или выдан другому аккаунту")});
+  },
+  async create(v){
+    let id=doc(collection(db,"bots")).id;
+    if(!isOwner()){
+      const slot=[1,2,3].find(n=>!bots.some(b=>b.id===`${user.uid}_${n}`));
+      if(!slot)throw new Error("Лимит: 3 бота");
+      id=`${user.uid}_${slot}`;
+    }
+    const token=v.token.trim(),username=await verifyToken(token),now=Date.now(),w=writeBatch(db);
+    const b={ownerUid:user.uid,name:v.name.trim(),username,tokenMask:token.split(":")[0]+":••••"+token.slice(-4),platform:"telegram",code:"",createdAt:now,lastRenewAt:0,expiresAt:now+DAY,graceUntil:now+2*DAY};
+    w.set(doc(db,"bots",id),b);w.set(doc(db,"bot_secrets",id),{ownerUid:user.uid,token});
+    await w.commit();await command({id,...b},"stop");
+    sel=id;openBot(id);paint();toast("Бот создан");$('[data-f="create"]').reset();
+  }
+};
+/* Действия */
+const actions={
+  logout:()=>signOut(auth),
+  tab(){tab=tab==="admin"?"studio":"admin";view=null;clear(live);render()},
+  open(id){openBot(id);paint()},
+  async start(id){const b=bots.find(x=>x.id===id);if(Date.now()>b.expiresAt)throw new Error("Сначала продлите бота");await command(b,"start");toast("Команда запуска отправлена")},
+  async stop(id){await stopBot(bots.find(x=>x.id===id));toast("Команда остановки отправлена")},
+  async publish(id){
+    const b=bots.find(x=>x.id===id),code=$("#code").value;
+    if(!code.trim())throw new Error("Код пуст");
+    if(new Blob([code]).size>5e5)throw new Error("Код больше 500 КБ");
+    if(Date.now()>b.expiresAt)throw new Error("Сначала продлите бота");
+    await updateDoc(doc(db,"bots",id),{code,updatedAt:Date.now()});
+    await api("deploy",{botId:id});await command(b,"restart");toast("Опубликовано");
+  },
+  async renew(id){
+    const b=bots.find(x=>x.id===id);await api("renew",{botId:id});
+    const now=Date.now();
+    await updateDoc(doc(db,"bots",id),{lastRenewAt:now,expiresAt:now+DAY,graceUntil:now+2*DAY});
+    await command(b,"renew");toast("Продлено на 24 часа");
+  },
+  async delete(id){if(confirm("Удалить бота вместе с кодом и логами?"))await deleteBot(bots.find(x=>x.id===id))},
+  async approve(uid){
+    const key="NOX-"+[...crypto.getRandomValues(new Uint8Array(12))].map(n=>n.toString(16).padStart(2,"0")).join("").toUpperCase();
+    await set(ref(rt,"licensed/"+uid),true);
+    const w=writeBatch(db);w.set(doc(db,"license_keys",key),{uid,used:false,createdAt:Date.now()});w.update(doc(db,"license_requests",uid),{status:"approved"});await w.commit();
+  },
+  reject:uid=>updateDoc(doc(db,"license_requests",uid),{status:"rejected"}),
+  async revoke(uid){
+    await updateDoc(doc(db,"users",uid),{licenseStatus:"revoked"});
+    await set(ref(rt,"licensed/"+uid),false);
+    const w=writeBatch(db);keys.filter(k=>k.uid===uid&&!k.used).forEach(k=>w.delete(doc(db,"license_keys",k.id)));await w.commit();
+    for(const b of bots.filter(b=>b.ownerUid===uid))await stopBot(b);
+    toast("Лицензия отозвана");
+  },
+  async restore(uid){await set(ref(rt,"licensed/"+uid),true);await updateDoc(doc(db,"users",uid),{licenseStatus:"active"})}
+};
+document.addEventListener("submit",async e=>{
+  e.preventDefault();const f=e.target,s=e.submitter||f.querySelector("button");
+  const all=f.querySelectorAll("button");all.forEach(x=>x.disabled=true);
+  try{await forms[f.dataset.f](Object.fromEntries(new FormData(f)),s)}catch(x){fail(x)}finally{all.forEach(x=>x.disabled=false)}
+});
+document.addEventListener("click",async e=>{
+  const t=e.target.closest("[data-a]");if(!t)return;
+  t.disabled=true;
+  try{await actions[t.dataset.a](t.dataset.id)}catch(x){fail(x)}
+  finally{t.disabled=false;if(view==="studio")paint()}
+});
+document.addEventListener("change",async e=>{
+  if(e.target.id!=="file"||!e.target.files[0])return;
+  const f=e.target.files[0];
+  if(!f.name.endsWith(".js")||f.size>5e5)return toast("Нужен .js до 500 КБ",true);
+  $("#code").value=await f.text();
+});
+document.addEventListener("keydown",e=>{
+  if(e.target.id==="code"&&e.key==="Tab"&&!e.shiftKey){e.preventDefault();e.target.setRangeText("  ",e.target.selectionStart,e.target.selectionEnd,"end")}
+});
+</script>
+<!--
+ПАМЯТКА
+
+1) Owner: artemkim219@gmail.com (прописан в коде и правилах, настраивать не нужно).
+   Дополнительные owner, по желанию:
+   Firestore users/{uid}.role = "owner"
+   RTDB      admins/{uid} = true
+
+2) Firestore Rules
+rules_version='2';
+service cloud.firestore{ match /databases/{d}/documents{
+  function me(){return request.auth.uid}
+  function user(){return get(/databases/$(d)/documents/users/$(me())).data}
+  function owner(){return request.auth!=null
+    && (request.auth.token.email=='artemkim219@gmail.com' || user().role=='owner')}
+  function active(){return owner() || user().licenseStatus=='active'}
+  function changed(){return request.resource.data.diff(resource.data).affectedKeys()}
+
+  match /users/{uid}{
+    allow read: if request.auth!=null && (me()==uid || owner());
+    allow create: if me()==uid && request.resource.data.role=='user'
+      && request.resource.data.licenseStatus=='none';
+    allow update: if (owner() && changed().hasOnly(['licenseStatus']))
+      || (me()==uid && changed().hasOnly(['licenseStatus','licenseKey'])
+        && request.resource.data.licenseStatus=='active'
+        && get(/databases/$(d)/documents/license_keys/$(request.resource.data.licenseKey)).data.used==false
+        && getAfter(/databases/$(d)/documents/license_keys/$(request.resource.data.licenseKey)).data.used==true
+        && get(/databases/$(d)/documents/license_keys/$(request.resource.data.licenseKey)).data.uid==uid);
+  }
+  match /license_requests/{uid}{
+    allow read: if me()==uid || owner();
+    allow create, update: if owner() || (me()==uid && request.resource.data.status=='pending');
+  }
+  match /license_keys/{k}{
+    allow read, create, delete: if owner();
+    allow update: if resource.data.uid==me() && resource.data.used==false
+      && request.resource.data.used==true && changed().hasOnly(['used','usedAt'])
+      && getAfter(/databases/$(d)/documents/users/$(me())).data.licenseKey==k;
+  }
+  match /bots/{id}{
+    allow read: if owner() || (active() && resource.data.ownerUid==me());
+    allow create: if active() && request.resource.data.ownerUid==me()
+      && (owner() || id in [me()+'_1', me()+'_2', me()+'_3'])
+      && request.resource.data.lastRenewAt==0
+      && request.resource.data.expiresAt<=request.time.toMillis()+90000000
+      && request.resource.data.graceUntil==request.resource.data.expiresAt+86400000;
+    allow update: if active() && resource.data.ownerUid==me()
+      && (changed().hasOnly(['code','updatedAt'])
+        || (changed().hasOnly(['lastRenewAt','expiresAt','graceUntil'])
+          && request.time.toMillis()-resource.data.lastRenewAt>=86400000
+          && math.abs(request.time.toMillis()-request.resource.data.lastRenewAt)<600000
+          && request.resource.data.expiresAt<=request.time.toMillis()+90000000
+          && request.resource.data.graceUntil==request.resource.data.expiresAt+86400000));
+    allow delete: if owner() || resource.data.ownerUid==me();
+  }
+  match /bot_secrets/{id}{
+    allow read, update: if false;
+    allow create: if active() && request.resource.data.ownerUid==me()
+      && getAfter(/databases/$(d)/documents/bots/$(id)).data.ownerUid==me();
+    allow delete: if owner() || resource.data.ownerUid==me();
+  }
+}}
+
+3) Realtime Database Rules
+{"rules":{
+  "admins":{"$u":{".read":"auth.uid===$u",".write":false}},
+  "licensed":{"$u":{".write":"(auth.token.email==='artemkim219@gmail.com' || root.child('admins/'+auth.uid).val()===true)"}},
+  "bot_controls":{"$b":{
+    ".read":"(auth.token.email==='artemkim219@gmail.com' || root.child('admins/'+auth.uid).val()===true) || (auth!=null && $b.beginsWith(auth.uid+'_'))",
+    ".write":"(auth.token.email==='artemkim219@gmail.com' || root.child('admins/'+auth.uid).val()===true) || (auth!=null && $b.beginsWith(auth.uid+'_') && (!newData.exists() || (root.child('licensed/'+auth.uid).val()===true && newData.child('ownerUid').val()===auth.uid)))"
+  }},
+  "bot_status":{"$b":{
+    ".read":"(auth.token.email==='artemkim219@gmail.com' || root.child('admins/'+auth.uid).val()===true) || (auth!=null && $b.beginsWith(auth.uid+'_'))",
+    ".write":"!newData.exists() && ((auth.token.email==='artemkim219@gmail.com' || root.child('admins/'+auth.uid).val()===true) || (auth!=null && $b.beginsWith(auth.uid+'_')))"
+  }},
+  "bot_logs":{"$b":{
+    ".read":"(auth.token.email==='artemkim219@gmail.com' || root.child('admins/'+auth.uid).val()===true) || (auth!=null && $b.beginsWith(auth.uid+'_'))",
+    ".write":"!newData.exists() && ((auth.token.email==='artemkim219@gmail.com' || root.child('admins/'+auth.uid).val()===true) || (auth!=null && $b.beginsWith(auth.uid+'_')))"
+  }}
+}}
+
+4) Сервер на Render (Node.js, firebase-admin)
+- Клиент шлёт: Authorization: Bearer <idToken>, тело {token} или {botId}.
+- Проверка: const {uid} = await admin.auth().verifyIdToken(header.slice(7), true);
+  затем проверить licenseStatus/роль и что bots/{botId}.ownerUid == uid (или owner).
+- CORS: разрешить домен сайта и заголовки Authorization, Content-Type.
+- Ответы: {ok:true, username} или {ok:false, error}.
+- Токен брать из bot_secrets; статус писать в bot_status/{botId} = {state};
+  логи push в bot_logs/{botId} = {ts, message}, хранить не больше 100.
+- Сервер сам должен останавливать боты после expiresAt и удалять после graceUntil:
+  сайт делает это только пока открыт у пользователя или owner.
+- Пользовательский код запускать изолированно (контейнер), без доступа к env сервера.
+-->
+</body>
+</html>
